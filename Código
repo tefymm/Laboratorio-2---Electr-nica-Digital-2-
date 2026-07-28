@@ -1,0 +1,604 @@
+//*******************************************************************************************
+// Universidad del Valle de Guatemala
+// Electrónica Digital 2
+// Stephany Mejía
+// Laboratorio 2 - ISR y Timers
+//*******************************************************************************************/
+
+// *******************************************************************************************
+// LIBRERÍAS
+// *******************************************************************************************
+
+#include <Arduino.h>
+#include <stdio.h>
+#include <stdint.h>
+
+// *******************************************************************************************
+// DEFINICIONES
+// *******************************************************************************************
+
+// 250 ms = 250000 microsegundos
+#define alarma 250000
+
+// Tiempo de anti-rebote
+#define ANTIRREBOTE 150
+
+// LEDs contador manual
+#define LED_M0 32
+#define LED_M1 33
+#define LED_M2 25
+#define LED_M3 26
+
+// LEDs contador automático
+#define LED_A0 27
+#define LED_A1 14
+#define LED_A2 12
+#define LED_A3 13
+
+// Botones
+#define B1 34
+#define B2 35
+
+//Alarma
+
+#define LED_ALARMA 19
+
+// Variables para controlar el estado de la alarma
+bool estadoAlarma = false; // Guarda si el LED de alarma está encendido o apagado
+bool coincidenciaAnterior = false; // Evita detectar varias veces la misma coincidencia
+
+//Botón 
+#define B3 4
+
+
+// Variables del sensor capacitivo
+int umbral = 40; //Detecta umbral de toque 
+bool sensorTocado = false; // Guarda si el sensor ya fue tocado.
+int valorTouch = 0; //Guarda la lectura
+
+
+// *******************************************************************************************
+// PROTOTIPOS DE FUNCIONES
+// *******************************************************************************************
+
+void configTimer(void);  // Configura el temporizador
+
+void mostrarContadorAutomatico(void); // Muestra el contador automático en los LEDs
+void mostrarContadorManual(void); // Muestra el contador manual en los LEDs
+
+void IRAM_ATTR Timer0_ISR();   // Interrupción del temporizador
+void IRAM_ATTR ISR_B1(); //B1
+void IRAM_ATTR ISR_B2(); //B2
+
+// *******************************************************************************************
+// VARIABLES GLOBALES
+// *******************************************************************************************
+
+// Puntero para configurar y controlar el Timer 0
+hw_timer_t *Timer0_cfg = NULL;
+
+// Contador automático de 0 a 15
+volatile int contadorAutomatico = 0;
+
+// Contador manual de 0 a 15
+volatile int contadorManual = 0;
+
+// Banderas de interrupción de los botones
+volatile bool banderaB1 = false; // Indica que B1 fue presionado
+volatile bool banderaB2 = false;  // Indica que B2 fue presionado
+
+// Variables para anti-rebote
+unsigned long tiempoB1 = 0; //Guardas valores en milis 
+unsigned long tiempoB2 = 0;
+
+// *******************************************************************************************
+// CONFIGURACIÓN
+// *******************************************************************************************
+
+void setup()
+{
+ // Inicia comunicación serial para comprobar el valor del sensor capacitivo
+      Serial.begin(115200); 
+
+  // *****************************************************************************************
+  // LEDs CONTADOR AUTOMÁTICO
+  // *****************************************************************************************
+
+  //LEDs como salidas
+  pinMode(LED_A0, OUTPUT);
+  pinMode(LED_A1, OUTPUT);
+  pinMode(LED_A2, OUTPUT);
+  pinMode(LED_A3, OUTPUT);
+
+//Inician apagados 
+  digitalWrite(LED_A0, LOW);
+  digitalWrite(LED_A1, LOW);
+  digitalWrite(LED_A2, LOW);
+  digitalWrite(LED_A3, LOW);
+
+  // *****************************************************************************************
+  // LEDs CONTADOR MANUAL
+  // *****************************************************************************************
+
+  pinMode(LED_M0, OUTPUT);
+  pinMode(LED_M1, OUTPUT);
+  pinMode(LED_M2, OUTPUT);
+  pinMode(LED_M3, OUTPUT);
+
+  digitalWrite(LED_M0, LOW);
+  digitalWrite(LED_M1, LOW);
+  digitalWrite(LED_M2, LOW);
+  digitalWrite(LED_M3, LOW);
+
+  // *****************************************************************************************
+  // BOTONES
+  // *****************************************************************************************
+
+  // B1 y B2 tienen pull-down externo
+  pinMode(B1, INPUT);
+  pinMode(B2, INPUT);
+
+    // Detecta el flanco de subida al presionar cada botón
+
+  attachInterrupt(digitalPinToInterrupt(B1), ISR_B1, RISING);
+  attachInterrupt(digitalPinToInterrupt(B2), ISR_B2, RISING);
+
+  // Alarma 
+  pinMode(LED_ALARMA, OUTPUT);
+  digitalWrite(LED_ALARMA, LOW);
+
+  // *****************************************************************************************
+  // TIMER
+  // *****************************************************************************************
+  // Configura e inicia el temporizador
+  configTimer();
+}
+
+// *******************************************************************************************
+// LOOP
+// *******************************************************************************************
+
+void loop()
+{
+
+ // *****************************************************************************************
+// PARTE 3 - COMPARADOR Y ALARMA
+ // *****************************************************************************************
+
+   // Compara ambos contadores
+
+  if (contadorManual == contadorAutomatico)
+  {     // Verifica que la coincidencia no haya sido procesada antes
+
+    if (coincidenciaAnterior == false)
+    {
+      // Cambia el estado del LED de alarma
+      estadoAlarma = !estadoAlarma;
+      digitalWrite(LED_ALARMA, estadoAlarma);
+
+      // Reinicia el contador automático
+      contadorAutomatico = 0;
+
+      // Marca la coincidencia como detectada
+      coincidenciaAnterior = true;
+    }
+  }
+  else
+  {
+    // Habilita la detección de una nueva coincidencia
+    coincidenciaAnterior = false;
+  }
+ // ******************************************************************
+ // PARTE 4 - SENSOR CAPACITIVO
+// ******************************************************************
+  
+// Lee el valor del sensor capacitivo
+valorTouch = touchRead(B3);
+
+// Mostrar lectura en Monitor Serial
+Serial.println(valorTouch);
+
+  // Detecta un toque si la lectura baja del umbral
+if (valorTouch < umbral)
+{     // Evita procesar varias veces el mismo toque
+  if (sensorTocado == false)
+  {   // Reinicia el contador automático
+    contadorAutomatico = 0;
+     // Marca el sensor como activado
+    sensorTocado = true;
+  }
+}
+else
+{
+  sensorTocado = false;   // Prepara el sensor para detectar un nuevo toque
+
+}
+  
+  // *****************************************************************************************
+  // BOTÓN B1 - AUMENTAR
+  // *****************************************************************************************
+
+  // Verifica si B1 generó una interrupción
+  if (banderaB1 == true)
+  {
+    banderaB1 = false;  // Reinicia la bandera
+ 
+    unsigned long tiempoActual = millis();   // Guarda el tiempo actual
+
+
+    // Anti-rebote
+    if (tiempoActual - tiempoB1 >= ANTIRREBOTE)
+    {
+      contadorManual++; // Incrementa el contador manual
+
+      // Contador circular
+      if (contadorManual > 15)
+      {
+        contadorManual = 0;
+      }
+
+      tiempoB1 = tiempoActual;     // Guarda el tiempo de la última pulsación válida
+
+    }
+  }
+
+  // *****************************************************************************************
+  // BOTÓN B2 - DISMINUIR
+  // *****************************************************************************************
+ // Verifica si B2 generó una interrupción
+
+  if (banderaB2 == true)
+  {
+    banderaB2 = false;  // Reinicia la bandera
+
+    unsigned long tiempoActual = millis();   // Guarda el tiempo actual
+
+
+    // Anti-rebote
+    if (tiempoActual - tiempoB2 >= ANTIRREBOTE)   // Verifica el tiempo de anti-rebote
+
+    {
+      contadorManual--; // Decrementa el contador manual
+
+      // Contador circular
+      if (contadorManual < 0)
+      {
+        contadorManual = 15;
+      }
+
+      tiempoB2 = tiempoActual;
+    }
+  }
+
+  // Mostrar ambos contadores - // Actualiza los LEDs de ambos contadores
+
+  mostrarContadorAutomatico();
+  mostrarContadorManual();
+}
+
+// *******************************************************************************************
+// ISR - BOTÓN B1
+// *******************************************************************************************
+
+void IRAM_ATTR ISR_B1()
+{   // Indica que B1 fue presionado
+
+  banderaB1 = true;
+}
+
+// *******************************************************************************************
+// ISR - BOTÓN B2
+// *******************************************************************************************
+
+void IRAM_ATTR ISR_B2()
+{   // Indica que B2 fue presionado
+
+  banderaB2 = true;
+}
+
+// *******************************************************************************************
+// ISR - RUTINA DE INTERRUPCIÓN DEL TEMPORIZADOR
+// *******************************************************************************************
+
+void IRAM_ATTR Timer0_ISR()
+{
+  // Cada 250 ms aumenta el contador
+  contadorAutomatico++;
+
+  // Contador circular
+  // Si pasa de 15, vuelve a 0
+  if (contadorAutomatico > 15)
+  {
+    contadorAutomatico = 0;
+  }
+}
+
+
+// *******************************************************************************************
+// FUNCIÓN PARA MOSTRAR EL CONTADOR MANUAL
+// *******************************************************************************************
+
+void mostrarContadorManual()
+{
+  if (contadorManual == 0)
+  {
+    digitalWrite(LED_M3, LOW);
+    digitalWrite(LED_M2, LOW);
+    digitalWrite(LED_M1, LOW);
+    digitalWrite(LED_M0, LOW);
+  }
+
+  else if (contadorManual == 1)
+  {
+    digitalWrite(LED_M3, LOW);
+    digitalWrite(LED_M2, LOW);
+    digitalWrite(LED_M1, LOW);
+    digitalWrite(LED_M0, HIGH);
+  }
+
+  else if (contadorManual == 2)
+  {
+    digitalWrite(LED_M3, LOW);
+    digitalWrite(LED_M2, LOW);
+    digitalWrite(LED_M1, HIGH);
+    digitalWrite(LED_M0, LOW);
+  }
+
+  else if (contadorManual == 3)
+  {
+    digitalWrite(LED_M3, LOW);
+    digitalWrite(LED_M2, LOW);
+    digitalWrite(LED_M1, HIGH);
+    digitalWrite(LED_M0, HIGH);
+  }
+
+  else if (contadorManual == 4)
+  {
+    digitalWrite(LED_M3, LOW);
+    digitalWrite(LED_M2, HIGH);
+    digitalWrite(LED_M1, LOW);
+    digitalWrite(LED_M0, LOW);
+  }
+
+  else if (contadorManual == 5)
+  {
+    digitalWrite(LED_M3, LOW);
+    digitalWrite(LED_M2, HIGH);
+    digitalWrite(LED_M1, LOW);
+    digitalWrite(LED_M0, HIGH);
+  }
+
+  else if (contadorManual == 6)
+  {
+    digitalWrite(LED_M3, LOW);
+    digitalWrite(LED_M2, HIGH);
+    digitalWrite(LED_M1, HIGH);
+    digitalWrite(LED_M0, LOW);
+  }
+
+  else if (contadorManual == 7)
+  {
+    digitalWrite(LED_M3, LOW);
+    digitalWrite(LED_M2, HIGH);
+    digitalWrite(LED_M1, HIGH);
+    digitalWrite(LED_M0, HIGH);
+  }
+
+  else if (contadorManual == 8)
+  {
+    digitalWrite(LED_M3, HIGH);
+    digitalWrite(LED_M2, LOW);
+    digitalWrite(LED_M1, LOW);
+    digitalWrite(LED_M0, LOW);
+  }
+
+  else if (contadorManual == 9)
+  {
+    digitalWrite(LED_M3, HIGH);
+    digitalWrite(LED_M2, LOW);
+    digitalWrite(LED_M1, LOW);
+    digitalWrite(LED_M0, HIGH);
+  }
+
+  else if (contadorManual == 10)
+  {
+    digitalWrite(LED_M3, HIGH);
+    digitalWrite(LED_M2, LOW);
+    digitalWrite(LED_M1, HIGH);
+    digitalWrite(LED_M0, LOW);
+  }
+
+  else if (contadorManual == 11)
+  {
+    digitalWrite(LED_M3, HIGH);
+    digitalWrite(LED_M2, LOW);
+    digitalWrite(LED_M1, HIGH);
+    digitalWrite(LED_M0, HIGH);
+  }
+
+  else if (contadorManual == 12)
+  {
+    digitalWrite(LED_M3, HIGH);
+    digitalWrite(LED_M2, HIGH);
+    digitalWrite(LED_M1, LOW);
+    digitalWrite(LED_M0, LOW);
+  }
+
+  else if (contadorManual == 13)
+  {
+    digitalWrite(LED_M3, HIGH);
+    digitalWrite(LED_M2, HIGH);
+    digitalWrite(LED_M1, LOW);
+    digitalWrite(LED_M0, HIGH);
+  }
+
+  else if (contadorManual == 14)
+  {
+    digitalWrite(LED_M3, HIGH);
+    digitalWrite(LED_M2, HIGH);
+    digitalWrite(LED_M1, HIGH);
+    digitalWrite(LED_M0, LOW);
+  }
+
+  else if (contadorManual == 15)
+  {
+    digitalWrite(LED_M3, HIGH);
+    digitalWrite(LED_M2, HIGH);
+    digitalWrite(LED_M1, HIGH);
+    digitalWrite(LED_M0, HIGH);
+  }
+}
+
+// *******************************************************************************************
+// FUNCIÓN PARA MOSTRAR EL CONTADOR AUTOMÁTICO
+// *******************************************************************************************
+
+void mostrarContadorAutomatico()
+{
+  if (contadorAutomatico == 0)
+  {
+    digitalWrite(LED_A3, LOW);
+    digitalWrite(LED_A2, LOW);
+    digitalWrite(LED_A1, LOW);
+    digitalWrite(LED_A0, LOW);
+  }
+
+  else if (contadorAutomatico == 1)
+  {
+    digitalWrite(LED_A3, LOW);
+    digitalWrite(LED_A2, LOW);
+    digitalWrite(LED_A1, LOW);
+    digitalWrite(LED_A0, HIGH);
+  }
+
+  else if (contadorAutomatico == 2)
+  {
+    digitalWrite(LED_A3, LOW);
+    digitalWrite(LED_A2, LOW);
+    digitalWrite(LED_A1, HIGH);
+    digitalWrite(LED_A0, LOW);
+  }
+
+  else if (contadorAutomatico == 3)
+  {
+    digitalWrite(LED_A3, LOW);
+    digitalWrite(LED_A2, LOW);
+    digitalWrite(LED_A1, HIGH);
+    digitalWrite(LED_A0, HIGH);
+  }
+
+  else if (contadorAutomatico == 4)
+  {
+    digitalWrite(LED_A3, LOW);
+    digitalWrite(LED_A2, HIGH);
+    digitalWrite(LED_A1, LOW);
+    digitalWrite(LED_A0, LOW);
+  }
+
+  else if (contadorAutomatico == 5)
+  {
+    digitalWrite(LED_A3, LOW);
+    digitalWrite(LED_A2, HIGH);
+    digitalWrite(LED_A1, LOW);
+    digitalWrite(LED_A0, HIGH);
+  }
+
+  else if (contadorAutomatico == 6)
+  {
+    digitalWrite(LED_A3, LOW);
+    digitalWrite(LED_A2, HIGH);
+    digitalWrite(LED_A1, HIGH);
+    digitalWrite(LED_A0, LOW);
+  }
+
+  else if (contadorAutomatico == 7)
+  {
+    digitalWrite(LED_A3, LOW);
+    digitalWrite(LED_A2, HIGH);
+    digitalWrite(LED_A1, HIGH);
+    digitalWrite(LED_A0, HIGH);
+  }
+
+  else if (contadorAutomatico == 8)
+  {
+    digitalWrite(LED_A3, HIGH);
+    digitalWrite(LED_A2, LOW);
+    digitalWrite(LED_A1, LOW);
+    digitalWrite(LED_A0, LOW);
+  }
+
+  else if (contadorAutomatico == 9)
+  {
+    digitalWrite(LED_A3, HIGH);
+    digitalWrite(LED_A2, LOW);
+    digitalWrite(LED_A1, LOW);
+    digitalWrite(LED_A0, HIGH);
+  }
+
+  else if (contadorAutomatico == 10)
+  {
+    digitalWrite(LED_A3, HIGH);
+    digitalWrite(LED_A2, LOW);
+    digitalWrite(LED_A1, HIGH);
+    digitalWrite(LED_A0, LOW);
+  }
+
+  else if (contadorAutomatico == 11)
+  {
+    digitalWrite(LED_A3, HIGH);
+    digitalWrite(LED_A2, LOW);
+    digitalWrite(LED_A1, HIGH);
+    digitalWrite(LED_A0, HIGH);
+  }
+
+  else if (contadorAutomatico == 12)
+  {
+    digitalWrite(LED_A3, HIGH);
+    digitalWrite(LED_A2, HIGH);
+    digitalWrite(LED_A1, LOW);
+    digitalWrite(LED_A0, LOW);
+  }
+
+  else if (contadorAutomatico == 13)
+  {
+    digitalWrite(LED_A3, HIGH);
+    digitalWrite(LED_A2, HIGH);
+    digitalWrite(LED_A1, LOW);
+    digitalWrite(LED_A0, HIGH);
+  }
+
+  else if (contadorAutomatico == 14)
+  {
+    digitalWrite(LED_A3, HIGH);
+    digitalWrite(LED_A2, HIGH);
+    digitalWrite(LED_A1, HIGH);
+    digitalWrite(LED_A0, LOW);
+  }
+
+  else if (contadorAutomatico == 15)
+  {
+    digitalWrite(LED_A3, HIGH);
+    digitalWrite(LED_A2, HIGH);
+    digitalWrite(LED_A1, HIGH);
+    digitalWrite(LED_A0, HIGH);
+  }
+}
+
+// *******************************************************************************************
+// CONFIGURACIÓN DEL TEMPORIZADOR
+// *******************************************************************************************
+
+void configTimer(void)
+{
+  // Timer 0, prescaler 80, conteo ascendente
+  Timer0_cfg = timerBegin(0, 80, true);
+
+  // Asociar la interrupción del timer
+  timerAttachInterrupt(Timer0_cfg, &Timer0_ISR, true);
+
+  // Configura la interrupción para ejecutarse cada 250 ms
+  timerAlarmWrite(Timer0_cfg, alarma, true);
+
+  // Iniciar la alarma
+  timerAlarmEnable(Timer0_cfg);
+}
